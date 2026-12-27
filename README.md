@@ -4,11 +4,13 @@ A local integration and dashboard card for Samsung Frame TVs (built for the 2024
 
 It gives you one card with:
 
-- **Power** on/off (a long press of the power key for a true off, plus Wake-on-LAN)
+- **Power** that works like the real remote: tap to switch between TV and Art Mode, hold about 3 seconds for a true off. Wake-on-LAN turns it back on
+- **Hold any key**: arrows and other keys stay down for as long as you press them
 - **TV / Art Mode** switching, with the real Art Mode state read from the TV
 - **Inputs**: TV, HDMI 1, HDMI 2 and HDMI 3
 - **Apps**: one-tap launch, with the app that's currently open highlighted
 - **Navigation**: D-pad, OK, Back, Home, Menu and Info
+- **Keyboard**: type into the text box that's selected on the TV
 - **Playback**: rewind, play, pause and fast-forward
 - **Volume**: a 0–100 slider, +/- buttons and mute
 
@@ -18,9 +20,11 @@ Everything stays on your network. There's no cloud, and you don't need to instal
 
 | Entity | What it does |
 |---|---|
-| `media_player.<name>` | power, volume, source (inputs and apps), playback. Its state is `idle` while in Art Mode |
+| `media_player.<name>` | power, volume, source (inputs and apps), playback. Turning it off shows art instead, and its state is `off` while in Art Mode (check the `art_mode` attribute) |
 | `switch.<name>_art_mode` | on means showing art |
 | `remote.<name>_remote` | `remote.send_command` with any `KEY_*` (for example `KEY_HOME`, `KEY_UP` or `KEY_HDMI1`) |
+| `button.<name>_<app or input>` | one press opens that app or input, waking the TV first if needed |
+| `button.<name>_power_tap`, `button.<name>_power_hold` | a short or 3 second press of the power key |
 
 ## Install
 
@@ -69,6 +73,7 @@ name: Living Room Frame
 show_inputs: true
 show_apps: true
 show_navigation: true
+show_keyboard: true
 show_media: true
 show_volume: true
 # auto-detected from the same device; set these only to override
@@ -119,6 +124,41 @@ Some App: 3201234567890, native
   target: { entity_id: remote.frame_tv_remote }
   data: { command: [KEY_HOME, KEY_RIGHT, KEY_ENTER], delay_secs: 0.5 }
 ```
+
+## Raw keys
+
+`samsung_frame.send_key` sends any key exactly as you ask:
+
+```yaml
+# Click
+- action: samsung_frame.send_key
+  target: { entity_id: remote.frame_tv_remote }
+  data: { key: KEY_UP }
+
+# Hold for 3 seconds
+- action: samsung_frame.send_key
+  target: { entity_id: remote.frame_tv_remote }
+  data: { key: KEY_POWER, hold_secs: 3 }
+```
+
+Use `action: press` and `action: release` to control both ends yourself. A forgotten press is released after 16 seconds.
+
+## Typing
+
+`samsung_frame.send_text` fills in the text box that's selected on the TV:
+
+```yaml
+- action: samsung_frame.send_text
+  target: { entity_id: remote.frame_tv_remote }
+  data: { text: winter scene Paris }
+```
+
+It works where the TV shows Samsung's own keyboard. Apps that draw their own, such as YouTube, may ignore it.
+
+## Apple Home
+
+- **TV tile and iPhone remote:** add a *HomeKit Bridge* entry in **accessory** mode for `media_player.<name>`. Apps and inputs show up as inputs, and the Apple TV Remote in Control Center drives the arrows, select and back.
+- **One-tap apps:** expose the `button.<name>_<app>` entities through your normal HomeKit bridge. They appear as switches that turn themselves back off.
 
 ## Notes and troubleshooting
 

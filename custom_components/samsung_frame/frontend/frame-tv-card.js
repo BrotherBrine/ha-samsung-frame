@@ -39,7 +39,7 @@ class FrameTvCard extends HTMLElement {
         {
           type: "grid",
           name: "",
-          schema: [bool("show_inputs"), bool("show_apps"), bool("show_navigation"), bool("show_media"), bool("show_volume")],
+          schema: [bool("show_inputs"), bool("show_apps"), bool("show_navigation"), bool("show_keyboard"), bool("show_media"), bool("show_volume")],
         },
       ],
       computeLabel: (s) =>
@@ -49,6 +49,7 @@ class FrameTvCard extends HTMLElement {
           show_inputs: "Inputs",
           show_apps: "Apps",
           show_navigation: "Navigation pad",
+          show_keyboard: "Keyboard",
           show_media: "Playback buttons",
           show_volume: "Volume",
         })[s.name],
@@ -68,6 +69,7 @@ class FrameTvCard extends HTMLElement {
       show_inputs: true,
       show_apps: true,
       show_navigation: true,
+      show_keyboard: true,
       show_media: true,
       show_volume: true,
       ...config,
@@ -119,6 +121,65 @@ class FrameTvCard extends HTMLElement {
     });
   }
 
+  // The player reports "off" while showing art, but the TV itself is on.
+  _isOn(st) {
+    return !!st && (!!st.attributes.art_mode || !["off", "unavailable"].includes(st.state));
+  }
+
+  async _sendText() {
+    const box = this.shadowRoot.querySelector(".kb-text");
+    const entity_id = this._sibling("remote");
+    if (!entity_id || !box.value) return;
+    await this._call("samsung_frame", "send_text", { entity_id, text: box.value, submit: false });
+    box.select();
+  }
+
+  _raw(key, action) {
+    const entity_id = this._sibling("remote");
+    if (entity_id) this._call("samsung_frame", "send_key", { entity_id, key, action });
+  }
+
+  // Tap sends a click. Holding presses the key for as long as you hold it.
+  _bindHold(el, key, tap, canHold = () => true) {
+    let timer = null;
+    let down = false;
+    const end = () => {
+      clearTimeout(timer);
+      timer = null;
+      if (down) this._raw(key, "release");
+      down = false;
+    };
+    el.addEventListener("pointerdown", (ev) => {
+      if (ev.button) return;
+      ev.stopPropagation();
+      try { el.setPointerCapture(ev.pointerId); } catch (_) { /* pointer already gone */ }
+      end();
+      timer = setTimeout(() => {
+        timer = null;
+        if (!canHold()) return tap();
+        down = true;
+        this._raw(key, "press");
+      }, 400);
+    });
+    el.addEventListener("pointerup", () => {
+      const tapped = timer !== null;
+      end();
+      if (tapped) tap();
+    });
+    ["pointercancel", "lostpointercapture"].forEach((name) => el.addEventListener(name, end));
+    el.addEventListener("contextmenu", (ev) => ev.preventDefault());
+    // detail is 0 for keyboard and screen reader activation
+    el.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      if (ev.detail === 0) tap();
+    });
+    this._releases.push(end);
+  }
+
+  disconnectedCallback() {
+    (this._releases || []).forEach((end) => end());
+  }
+
   _key(key) {
     const remote = this._sibling("remote");
     if (remote) this._call("remote", "send_command", { entity_id: remote, command: key });
@@ -130,11 +191,11 @@ class FrameTvCard extends HTMLElement {
   _action(action, value) {
     const entity_id = this._config.entity;
     const st = this._stateObj;
-    const off = !st || st.state === "off";
+    const off = !this._isOn(st);
     const art = this._sibling("switch");
     switch (action) {
       case "power":
-        return this._call("media_player", off ? "turn_on" : "turn_off", { entity_id });
+        return off ? this._call("media_player", "turn_on", { entity_id }) : this._key("KEY_POWER");
       case "mode-tv":
         return off
           ? this._call("media_player", "turn_on", { entity_id })
@@ -233,6 +294,13 @@ class FrameTvCard extends HTMLElement {
           </div>
         </div>` : ""}
 
+        ${c.show_keyboard ? `
+        <form class="row kb">
+          <input class="kb-text" type="text" placeholder="Type on the TV" aria-label="Text to type on the TV"
+                 autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="send">
+          <button class="btn" type="submit" title="Send" aria-label="Send"><ha-icon icon="mdi:send"></ha-icon></button>
+        </form>` : ""}
+
         ${c.show_media ? `
         <div class="row media">
           ${btn("key", "mdi:rewind", "Rewind", "KEY_REWIND")}
@@ -252,12 +320,30 @@ class FrameTvCard extends HTMLElement {
       </ha-card>`;
 
     const root = this.shadowRoot;
-    root.querySelectorAll("[data-action]").forEach((el) =>
+    (this._releases || []).forEach((end) => end());
+    this._releases = [];
+    root.querySelectorAll("[data-action]").forEach((el) => {
+      const { action, value } = el.dataset;
+      const run = () => this._action(action, value);
+      if (action === "key") return this._bindHold(el, value, run);
+      if (action === "power") {
+        const isOn = () => this._isOn(this._stateObj);
+        return this._bindHold(el, "KEY_POWER", run, isOn);
+      }
       el.addEventListener("click", (ev) => {
         ev.stopPropagation();
-        this._action(el.dataset.action, el.dataset.value);
-      })
-    );
+        run();
+      });
+    });
+    const form = root.querySelector(".kb");
+    if (form) {
+      form.addEventListener("submit", (ev) => {
+        ev.preventDefault();
+        this._sendText();
+      });
+      // Keep dashboard keyboard shortcuts from reacting while typing
+      form.addEventListener("keydown", (ev) => ev.stopPropagation());
+    }
     const slider = root.querySelector(".slider");
     if (slider) {
       slider.addEventListener("input", () => (root.querySelector(".vol-num").textContent = slider.value));
@@ -274,7 +360,7 @@ class FrameTvCard extends HTMLElement {
   _update(st) {
     const root = this.shadowRoot;
     const a = st.attributes;
-    const off = st.state === "off" || st.state === "unavailable";
+    const off = !this._isOn(st);
     const art = !off && !!a.art_mode;
     const source = a.source;
 
@@ -312,7 +398,8 @@ class FrameTvCard extends HTMLElement {
 const STYLES = `
   :host { --ftv-surface-2: var(--secondary-background-color, rgba(127,127,127,.12)); --ftv-radius: 14px; }
   ha-card { padding: 16px; display: flex; flex-direction: column; gap: 12px; }
-  button { font: inherit; color: inherit; border: 0; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+  button { font: inherit; color: inherit; border: 0; cursor: pointer; -webkit-tap-highlight-color: transparent; touch-action: manipulation;
+           user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
   button:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
 
   .head { display: flex; align-items: center; gap: 12px; }
@@ -356,11 +443,15 @@ const STYLES = `
   .side { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 
   .row { display: flex; align-items: center; gap: 8px; }
+  .kb { margin: 0; }
+  .kb-text { flex: 1; min-width: 0; height: 44px; box-sizing: border-box; padding: 0 16px; border: 0; border-radius: 999px;
+             background: var(--ftv-surface-2); color: var(--primary-text-color); font: inherit; font-size: 16px; }
+  .kb-text:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
   .media { justify-content: center; gap: 14px; }
   .vol .slider { flex: 1; min-width: 60px; accent-color: var(--primary-color); height: 28px; }
   .vol-num { width: 28px; text-align: right; font-variant-numeric: tabular-nums; color: var(--secondary-text-color); font-size: 13px; }
 
-  ha-card.off .chips, ha-card.off .apps, ha-card.off .nav, ha-card.off .media, ha-card.off .vol { opacity: .45; }
+  ha-card.off .chips, ha-card.off .apps, ha-card.off .nav, ha-card.off .kb, ha-card.off .media, ha-card.off .vol { opacity: .45; }
 `;
 
 // This script is loaded very early (as an extra frontend module), and the

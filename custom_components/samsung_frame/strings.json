@@ -4,7 +4,10 @@
       "user": {
         "title": "Samsung Frame TV",
         "description": "Turn the TV on, then enter its IP address. Tip: give it a DHCP reservation in your router so the IP never changes.",
-        "data": { "host": "IP address", "name": "Name" }
+        "data": {
+          "host": "IP address",
+          "name": "Name"
+        }
       },
       "pair": {
         "title": "Pair with your {model}",
@@ -16,19 +19,77 @@
       "denied": "The TV denied the connection (or the prompt timed out). Try again and choose Allow.",
       "pair_failed": "Pairing failed. Make sure the TV is on and try again."
     },
-    "abort": { "already_configured": "This TV is already set up." }
+    "abort": {
+      "already_configured": "This TV is already set up."
+    }
   },
   "options": {
     "step": {
       "init": {
         "title": "Apps and inputs",
-        "description": "One per line as `Name: value`. Apps use the Tizen app ID (add `, native` if an app won't open). Inputs use a remote key such as KEY_HDMI1.\n\nOptional: pick this TV's **SmartThings** media player so the card can show which input is active.",
-        "data": { "apps": "Apps", "inputs": "Inputs", "smartthings_entity": "SmartThings media player (for active input)" }
+        "description": "One per line as `Name: value`. Apps use the Tizen app ID (add `, native` if an app won't open). Inputs use a remote key such as KEY_HDMI1.\n\nOptional: pick this TV's **SmartThings** media player so the card can show which input is active.\n\nIf the TV is wired, add its wired MAC address below so it can be woken from off. Separate several with commas.",
+        "data": {
+          "apps": "Apps",
+          "inputs": "Inputs",
+          "smartthings_entity": "SmartThings media player (for active input)",
+          "wake_macs": "Extra MAC addresses to wake (optional)"
+        }
       }
     }
   },
   "entity": {
-    "switch": { "art_mode": { "name": "Art Mode" } },
-    "remote": { "remote": { "name": "Remote" } }
+    "switch": {
+      "art_mode": {
+        "name": "Art Mode"
+      }
+    },
+    "remote": {
+      "remote": {
+        "name": "Remote"
+      }
+    }
+  },
+  "services": {
+    "send_key": {
+      "name": "Send key",
+      "description": "Sends one raw remote key to the TV.",
+      "fields": {
+        "key": {
+          "name": "Key",
+          "description": "Any Samsung key code, for example KEY_UP. The KEY_ prefix is optional."
+        },
+        "action": {
+          "name": "Action",
+          "description": "Click the key, or press and release it separately."
+        },
+        "hold_secs": {
+          "name": "Hold time",
+          "description": "With click: keep the key down this long. A 3 second hold of KEY_POWER turns the TV off."
+        }
+      }
+    },
+    "send_text": {
+      "name": "Send text",
+      "description": "Types into the text box that is selected on the TV. Some apps, such as YouTube, may ignore it.",
+      "fields": {
+        "text": {
+          "name": "Text",
+          "description": "The text to type. It replaces what is already in the box."
+        },
+        "submit": {
+          "name": "Submit",
+          "description": "Finish typing afterwards, like pressing Done on the TV keyboard."
+        }
+      }
+    }
+  },
+  "selector": {
+    "key_action": {
+      "options": {
+        "click": "Click",
+        "press": "Press and keep down",
+        "release": "Release"
+      }
+    }
   }
 }

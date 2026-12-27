@@ -26,6 +26,7 @@ from .const import (
     CONF_MODEL,
     CONF_SMARTTHINGS_ENTITY,
     CONF_TOKEN,
+    CONF_WAKE_MACS,
     DEFAULT_APPS,
     DEFAULT_INPUTS,
     DOMAIN,
@@ -133,6 +134,10 @@ class FrameOptionsFlow(OptionsFlow):
                     vol.Required(
                         CONF_INPUTS, default=opts.get(CONF_INPUTS, DEFAULT_INPUTS)
                     ): multiline,
+                    vol.Optional(
+                        CONF_WAKE_MACS,
+                        description={"suggested_value": opts.get(CONF_WAKE_MACS)},
+                    ): str,
                     # suggested_value (not default) so the field can be cleared
                     vol.Optional(
                         CONF_SMARTTHINGS_ENTITY,

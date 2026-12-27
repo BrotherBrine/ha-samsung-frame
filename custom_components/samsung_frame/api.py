@@ -18,6 +18,7 @@ import json
 import logging
 import re
 import socket
+import time
 import uuid
 from collections.abc import Callable
 from typing import Any
@@ -38,6 +39,11 @@ EV_READY = "ms.channel.ready"
 EV_UNAUTHORIZED = "ms.channel.unauthorized"
 EV_TIMEOUT = "ms.channel.timeOut"
 EV_D2D = "d2d_service_message"
+
+# A socket idle this long may be half-open (TV slept), so reconnect before sending
+REMOTE_IDLE_SECONDS = 120
+# Never leave a key stuck down if the release never arrives
+MAX_HOLD_SECONDS = 15
 
 RENDERING_CONTROL = "urn:schemas-upnp-org:service:RenderingControl:1"
 
@@ -69,6 +75,8 @@ class FrameTV:
 
         self._remote_ws: aiohttp.ClientWebSocketResponse | None = None
         self._remote_reader: asyncio.Task | None = None
+        self._remote_used = 0.0
+        self._held: dict[str, asyncio.Task] = {}
         self._remote_lock = asyncio.Lock()
         self._art_lock = asyncio.Lock()
 
@@ -85,19 +93,30 @@ class FrameTV:
         except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
             return None
 
-    async def app_visible(self, app_id: str) -> bool:
-        """Return True if the given app is currently in the foreground."""
+    async def rest_launch(self, app_id: str) -> bool:
+        """Launch an app over REST. The 2024 Frame ignores the websocket way."""
+        try:
+            async with self._session.post(
+                f"http://{self.host}:{REST_PORT}/api/v2/applications/{app_id}",
+                timeout=aiohttp.ClientTimeout(total=5),
+            ) as resp:
+                return resp.status == 200
+        except (aiohttp.ClientError, asyncio.TimeoutError):
+            return False
+
+    async def app_visible(self, app_id: str) -> bool | None:
+        """Is the app in the foreground? None if the TV doesn't say."""
         try:
             async with self._session.get(
                 f"http://{self.host}:{REST_PORT}/api/v2/applications/{app_id}",
                 timeout=aiohttp.ClientTimeout(total=2),
             ) as resp:
                 if resp.status != 200:
-                    return False
+                    return None
                 data = await resp.json(content_type=None)
-                return bool(data.get("visible"))
+                return bool(data["visible"]) if "visible" in data else None
         except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
-            return False
+            return None
 
     # ------------------------------------------------------------- websocket
 
@@ -157,8 +176,11 @@ class FrameTV:
         return self.token
 
     async def _ensure_remote(self) -> aiohttp.ClientWebSocketResponse:
-        if self._remote_ws is not None and not self._remote_ws.closed:
-            return self._remote_ws
+        if self._remote_ws is not None:
+            idle = time.monotonic() - self._remote_used
+            if not self._remote_ws.closed and idle < REMOTE_IDLE_SECONDS:
+                return self._remote_ws
+            await self._close_remote()
         ws = await self._open_channel(REMOTE_CHANNEL, 10, wait_ready=False)
         self._remote_ws = ws
         self._remote_reader = asyncio.create_task(self._drain(ws))
@@ -171,17 +193,14 @@ class FrameTV:
                 if msg.type == aiohttp.WSMsgType.TEXT:
                     _LOGGER.debug("remote event: %s", msg.data[:200])
 
-    async def _send_remote(self, payloads: list[dict[str, Any] | float]) -> None:
-        """Send payloads on the remote channel. A float means sleep that long."""
+    async def _send_remote(self, payload: dict[str, Any]) -> None:
+        """Send one payload on the remote channel, reconnecting once if needed."""
         async with self._remote_lock:
             for attempt in (1, 2):
                 try:
                     ws = await self._ensure_remote()
-                    for payload in payloads:
-                        if isinstance(payload, (int, float)):
-                            await asyncio.sleep(payload)
-                        else:
-                            await ws.send_str(json.dumps(payload))
+                    await ws.send_str(json.dumps(payload))
+                    self._remote_used = time.monotonic()
                     return
                 except (aiohttp.ClientError, ConnectionResetError, RuntimeError) as err:
                     await self._close_remote()
@@ -211,32 +230,78 @@ class FrameTV:
 
     async def send_key(self, key: str, hold: float | None = None) -> None:
         """Click a remote key, or press-and-hold it for `hold` seconds."""
-        key = key.upper()
-        if not key.startswith("KEY_"):
-            key = f"KEY_{key}"
-        if hold:
+        if not hold:
+            await self._send_remote(self._key("Click", self.normalize_key(key)))
+            return
+        await self.key_down(key)
+        try:
+            await asyncio.sleep(min(hold, MAX_HOLD_SECONDS))
+        finally:
+            # Always let go, even if the script that asked for this was stopped.
+            await asyncio.shield(self.key_up(key))
+
+    @staticmethod
+    def normalize_key(key: str) -> str:
+        key = key.strip().upper()
+        return key if key.startswith("KEY_") else f"KEY_{key}"
+
+    async def key_down(self, key: str) -> None:
+        """Press a key and keep it down until key_up (or the safety timeout)."""
+        key = self.normalize_key(key)
+        if old := self._held.pop(key, None):
+            old.cancel()
+        await self._send_remote(self._key("Press", key))
+        self._held[key] = asyncio.create_task(self._auto_release(key))
+
+    async def key_up(self, key: str) -> None:
+        """Let go of a key."""
+        key = self.normalize_key(key)
+        if guard := self._held.pop(key, None):
+            guard.cancel()
+        await self._send_remote(self._key("Release", key))
+
+    async def _auto_release(self, key: str) -> None:
+        await asyncio.sleep(MAX_HOLD_SECONDS + 1)
+        self._held.pop(key, None)
+        _LOGGER.warning("%s was held too long, releasing it", key)
+        with contextlib.suppress(FrameTVError):
+            await self._send_remote(self._key("Release", key))
+
+    async def send_text(self, text: str, submit: bool = False) -> None:
+        """Type into the text box that is focused on the TV, replacing its text."""
+        await self._send_remote(
+            {
+                "method": "ms.remote.control",
+                "params": {
+                    "Cmd": base64.b64encode(text.encode()).decode(),
+                    "DataOfCmd": "base64",
+                    "TypeOfRemote": "SendInputString",
+                },
+            }
+        )
+        if submit:
+            await asyncio.sleep(0.3)
             await self._send_remote(
-                [self._key("Press", key), hold, self._key("Release", key)]
+                {
+                    "method": "ms.remote.control",
+                    "params": {"TypeOfRemote": "SendInputEnd"},
+                }
             )
-        else:
-            await self._send_remote([self._key("Click", key)])
 
     async def launch_app(self, app_id: str, native: bool = False) -> None:
         await self._send_remote(
-            [
-                {
-                    "method": "ms.channel.emit",
-                    "params": {
-                        "event": "ed.apps.launch",
-                        "to": "host",
-                        "data": {
-                            "action_type": "NATIVE_LAUNCH" if native else "DEEP_LINK",
-                            "appId": app_id,
-                            "metaTag": "",
-                        },
+            {
+                "method": "ms.channel.emit",
+                "params": {
+                    "event": "ed.apps.launch",
+                    "to": "host",
+                    "data": {
+                        "action_type": "NATIVE_LAUNCH" if native else "DEEP_LINK",
+                        "appId": app_id,
+                        "metaTag": "",
                     },
-                }
-            ]
+                },
+            }
         )
 
     # -------------------------------------------------------------- art mode
@@ -352,4 +417,7 @@ class FrameTV:
             sock.sendto(packet, (broadcast, 9))
 
     async def close(self) -> None:
+        for guard in self._held.values():
+            guard.cancel()
+        self._held.clear()
         await self._close_remote()

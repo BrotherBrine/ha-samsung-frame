@@ -2,22 +2,25 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 from homeassistant.components import frontend
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_HOST, Platform
-from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers import config_validation as cv
+from homeassistant.core import Event, HomeAssistant, callback
+from homeassistant.helpers import config_validation as cv, entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.typing import ConfigType
 
-from .api import FrameTV
-from .const import CARD_URL, CARD_VERSION, CONF_SMARTTHINGS_ENTITY, CONF_TOKEN, DOMAIN
+from .api import FrameTV, FrameTVError
+from .const import CARD_URL, CARD_VERSION, CONF_TOKEN, DOMAIN, HOMEKIT_KEYS
 from .coordinator import FrameCoordinator
 
-PLATFORMS = [Platform.MEDIA_PLAYER, Platform.REMOTE, Platform.SWITCH]
+_LOGGER = logging.getLogger(__name__)
+
+PLATFORMS = [Platform.BUTTON, Platform.MEDIA_PLAYER, Platform.REMOTE, Platform.SWITCH]
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
@@ -59,13 +62,30 @@ async def async_setup_entry(hass: HomeAssistant, entry: FrameConfigEntry) -> boo
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
-    # Apps/inputs are read live, but the SmartThings link is subscribed once at
-    # setup, so reload only when that option changes (not on token saves).
-    linked = entry.options.get(CONF_SMARTTHINGS_ENTITY)
+    # Buttons and the SmartThings link are set up once, so reload when the
+    # options change (but not when only a new token is saved).
+    options = dict(entry.options)
 
     async def _options_updated(hass: HomeAssistant, entry: FrameConfigEntry) -> None:
-        if entry.options.get(CONF_SMARTTHINGS_ENTITY) != linked:
+        if dict(entry.options) != options:
             await hass.config_entries.async_reload(entry.entry_id)
+
+    async def _homekit_key(event: Event) -> None:
+        """Forward the iPhone's Apple TV remote (via HomeKit) to the TV."""
+        player = er.async_get(hass).async_get_entity_id(
+            Platform.MEDIA_PLAYER, DOMAIN, f"{entry.unique_id or entry.entry_id}_media_player"
+        )
+        if event.data.get("entity_id") != player:
+            return
+        if key := HOMEKIT_KEYS.get(event.data.get("key_name")):
+            try:
+                await api.send_key(key)
+            except FrameTVError as err:
+                _LOGGER.warning("Could not send %s from Apple Home: %s", key, err)
+
+    entry.async_on_unload(
+        hass.bus.async_listen("homekit_tv_remote_key_pressed", _homekit_key)
+    )
 
     entry.async_on_unload(entry.add_update_listener(_options_updated))
     return True

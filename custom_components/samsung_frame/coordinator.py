@@ -19,12 +19,15 @@ from .const import (
     CONF_INPUTS,
     CONF_MAC,
     CONF_SMARTTHINGS_ENTITY,
+    CONF_WAKE_MACS,
     DEFAULT_APPS,
     DEFAULT_INPUTS,
     DOMAIN,
     INPUT_COMMAND_GRACE_SECONDS,
+    POWER_HOLD_SECONDS,
     SCAN_INTERVAL_SECONDS,
     TUNER_SOURCE_ALIASES,
+    WAKE_TIMEOUT_SECONDS,
     parse_mapping,
 )
 
@@ -81,6 +84,13 @@ class FrameCoordinator(DataUpdateCoordinator[FrameState]):
     def smartthings_entity(self) -> str | None:
         return self.config_entry.options.get(CONF_SMARTTHINGS_ENTITY) or None
 
+    @property
+    def wake_macs(self) -> list[str]:
+        """The TV's own MAC plus any extra ones (e.g. its wired adapter)."""
+        extra = self.config_entry.options.get(CONF_WAKE_MACS, "")
+        macs = [self.config_entry.data.get(CONF_MAC), *re.split(r"[\s,]+", extra)]
+        return list(dict.fromkeys(mac.lower() for mac in macs if mac))
+
     # ---------------------------------------------------------- active input
 
     def _smartthings_input(self) -> str | None:
@@ -126,6 +136,8 @@ class FrameCoordinator(DataUpdateCoordinator[FrameState]):
             info=device,
         )
         if not state.power_on:
+            # The TV drops its sockets in standby; start fresh when it wakes.
+            await self.api.close()
             return state
 
         if state.art_supported:
@@ -172,16 +184,83 @@ class FrameCoordinator(DataUpdateCoordinator[FrameState]):
             if state.art_mode:
                 await self.set_art_mode(False)
             return
-        mac = self.config_entry.data.get(CONF_MAC)
-        if mac:
-            await self.hass.async_add_executor_job(FrameTV.wake_on_lan, mac)
-        if state and state.reachable:
-            await self.api.send_key("KEY_POWER")
+        # Ask the TV itself: the last poll can be 10 seconds old, and a power key
+        # sent to a TV that is already on would switch it to Art Mode instead.
+        info = await self.api.device_info()
+        power = str((info or {}).get("device", {}).get("PowerState", "")).lower()
+        if info and power != "on":
+            try:
+                await self.api.send_key("KEY_POWER")
+            except FrameTVError as err:
+                _LOGGER.debug("Standby power key failed (%s), using Wake-on-LAN", err)
+                await self._send_wake()
+        elif not info:
+            await self._send_wake()
         await self._refresh_soon(4)
+
+    async def _send_wake(self) -> None:
+        for _ in range(3):
+            for mac in self.wake_macs:
+                await self.hass.async_add_executor_job(FrameTV.wake_on_lan, mac)
+            await asyncio.sleep(0.3)
+
+    async def _wake(self) -> None:
+        """Make sure the TV is on before opening something."""
+        if not (self.data and self.data.power_on):
+            await self.turn_on()
+            try:
+                async with asyncio.timeout(WAKE_TIMEOUT_SECONDS):
+                    while True:
+                        info = await self.api.device_info()
+                        device = (info or {}).get("device", {})
+                        if info and device.get("PowerState", "on").lower() == "on":
+                            break
+                        await asyncio.sleep(1)
+            except TimeoutError as err:
+                raise FrameTVError("The TV did not wake up") from err
+            await asyncio.sleep(3)
+            await self.async_refresh()
+
+    async def _leave_art(self) -> None:
+        if self.data and self.data.art_mode:
+            await self.set_art_mode(False)
+            await asyncio.sleep(1.5)
+
+    async def power_tap(self) -> None:
+        """Short press: switches between TV and Art Mode, or wakes the TV."""
+        if self.data and self.data.power_on:
+            await self.api.send_key("KEY_POWER")
+            await self._refresh_soon(3)
+        else:
+            await self.turn_on()
+
+    async def rest(self) -> None:
+        """What "off" means day to day: a Frame shows art, other TVs power off.
+
+        A Frame that is fully off leaves the network and may not wake again.
+        """
+        state = self.data
+        if not state or not state.power_on:
+            return
+        if not state.art_supported:
+            await self.turn_off()
+            return
+        try:
+            # The last poll can be 10 seconds old, and the fallback is a toggle.
+            showing_art = await self.api.get_art_mode()
+        except FrameTVError as err:
+            if state.art_mode is None:
+                raise FrameTVError("Can't tell whether the TV is showing art") from err
+            showing_art = state.art_mode
+        state.art_mode = showing_art
+        if showing_art:
+            self.async_set_updated_data(state)
+        else:
+            await self.set_art_mode(True)
 
     async def turn_off(self) -> None:
         # A long press fully powers off a Frame; a short press only enters Art Mode.
-        await self.api.send_key("KEY_POWER", hold=3)
+        await self.api.send_key("KEY_POWER", hold=POWER_HOLD_SECONDS)
         await self._refresh_soon(2)
 
     async def set_art_mode(self, on: bool) -> None:
@@ -202,20 +281,26 @@ class FrameCoordinator(DataUpdateCoordinator[FrameState]):
         await self._refresh_soon(3)
 
     async def select_source(self, source: str) -> None:
-        if self.data and self.data.art_mode:
-            await self.set_art_mode(False)
-            await asyncio.sleep(1.5)
+        if source not in self.inputs and source not in self.apps:
+            raise ValueError(f"Unknown source {source}")
         if source in self.inputs:
+            await self._wake()
+            await self._leave_art()
             key, _ = self.inputs[source]
             await self.api.send_key(key)
             self.current_input = source
             self._input_commanded_at = time.monotonic()
-        elif source in self.apps:
-            app_id, native = self.apps[source]
-            await self.api.launch_app(app_id, native)
-            self.current_input = None
         else:
-            raise ValueError(f"Unknown source {source}")
+            await self.open_app(*self.apps[source])
+            return
+        await self._refresh_soon(3)
+
+    async def open_app(self, app_id: str, native: bool = False) -> None:
+        """Open an app. This also leaves Art Mode, so there is no need to first."""
+        await self._wake()
+        if native or not await self.api.rest_launch(app_id):
+            await self.api.launch_app(app_id, native)
+        self.current_input = None
         await self._refresh_soon(3)
 
     async def set_volume(self, level: int) -> None:

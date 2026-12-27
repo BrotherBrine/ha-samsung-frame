@@ -10,6 +10,29 @@ CONF_MODEL = "model"
 CONF_APPS = "apps"
 CONF_INPUTS = "inputs"
 CONF_SMARTTHINGS_ENTITY = "smartthings_entity"
+CONF_WAKE_MACS = "wake_macs"
+
+# A Frame turns fully off when its power key is held this long
+POWER_HOLD_SECONDS = 3
+# How long to wait for the TV to wake before opening an app or input
+WAKE_TIMEOUT_SECONDS = 25
+
+# Apple Home / iPhone remote button -> TV key
+HOMEKIT_KEYS = {
+    "arrow_up": "KEY_UP",
+    "arrow_down": "KEY_DOWN",
+    "arrow_left": "KEY_LEFT",
+    "arrow_right": "KEY_RIGHT",
+    "select": "KEY_ENTER",
+    "back": "KEY_RETURN",
+    "exit": "KEY_HOME",
+    "information": "KEY_MENU",
+    "rewind": "KEY_REWIND",
+    "fast_forward": "KEY_FF",
+    "next_track": "KEY_FF",
+    "previous_track": "KEY_REWIND",
+    "play_pause": "KEY_ENTER",
+}
 
 # After picking an input, trust our own choice this long before SmartThings catches up
 INPUT_COMMAND_GRACE_SECONDS = 15
@@ -20,7 +43,7 @@ TUNER_SOURCE_ALIASES = {"tv", "dtv", "digitaltv", "antenna", "cable", "livetv"}
 SCAN_INTERVAL_SECONDS = 10
 
 CARD_URL = "/samsung_frame/frame-tv-card.js"
-CARD_VERSION = "1.0.1"
+CARD_VERSION = "1.2.0"
 
 # Input name -> remote key
 DEFAULT_INPUTS = "TV: KEY_TV\nHDMI 1: KEY_HDMI1\nHDMI 2: KEY_HDMI2\nHDMI 3: KEY_HDMI3"

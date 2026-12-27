@@ -1,0 +1,40 @@
+send_key:
+  target:
+    entity:
+      integration: samsung_frame
+      domain: remote
+  fields:
+    key:
+      required: true
+      example: KEY_POWER
+      selector:
+        text:
+    action:
+      default: click
+      selector:
+        select:
+          options: [click, press, release]
+          translation_key: key_action
+    hold_secs:
+      example: 3
+      selector:
+        number:
+          min: 0
+          max: 15
+          step: 0.1
+          unit_of_measurement: s
+send_text:
+  target:
+    entity:
+      integration: samsung_frame
+      domain: remote
+  fields:
+    text:
+      required: true
+      example: winter scene Paris
+      selector:
+        text:
+    submit:
+      default: false
+      selector:
+        boolean:

@@ -53,14 +53,15 @@ class FrameMediaPlayer(FrameEntity, MediaPlayerEntity):
 
     def __init__(self, coordinator) -> None:
         super().__init__(coordinator, "media_player")
+        self._paused = False
 
     @property
     def state(self) -> MediaPlayerState:
         data = self.coordinator.data
-        if not data or not data.power_on:
+        # Showing art counts as off, so Apple Home and Siri can turn the TV on
+        # from there. The art_mode attribute tells the two apart.
+        if not data or not data.power_on or data.art_mode:
             return MediaPlayerState.OFF
-        if data.art_mode:
-            return MediaPlayerState.IDLE
         return MediaPlayerState.ON
 
     @property
@@ -124,7 +125,7 @@ class FrameMediaPlayer(FrameEntity, MediaPlayerEntity):
         await self._run(self.coordinator.turn_on())
 
     async def async_turn_off(self) -> None:
-        await self._run(self.coordinator.turn_off())
+        await self._run(self.coordinator.rest())
 
     async def async_volume_up(self) -> None:
         await self._run(self.coordinator.api.send_key("KEY_VOLUP"))
@@ -146,10 +147,19 @@ class FrameMediaPlayer(FrameEntity, MediaPlayerEntity):
         except ValueError as err:
             raise HomeAssistantError(str(err)) from err
 
+    async def async_media_play_pause(self) -> None:
+        # The TV doesn't report playback, so alternate between the two keys.
+        if self._paused:
+            await self.async_media_play()
+        else:
+            await self.async_media_pause()
+
     async def async_media_play(self) -> None:
+        self._paused = False
         await self._run(self.coordinator.api.send_key("KEY_PLAY"))
 
     async def async_media_pause(self) -> None:
+        self._paused = True
         await self._run(self.coordinator.api.send_key("KEY_PAUSE"))
 
     async def async_media_stop(self) -> None:
@@ -170,7 +180,7 @@ class FrameMediaPlayer(FrameEntity, MediaPlayerEntity):
             if media_id in names:
                 await self._run(self.coordinator.select_source(media_id))
             else:
-                await self._run(self.coordinator.api.launch_app(media_id))
+                await self._run(self.coordinator.open_app(media_id))
         elif media_type == "key":
             await self._run(self.coordinator.api.send_key(media_id))
         else:
