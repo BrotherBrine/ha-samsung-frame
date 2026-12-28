@@ -13,7 +13,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
-from .api import FrameTV, FrameTVError
+from .api import FrameTV, FrameTVError, FrameTVNoWelcome, FrameTVUnauthorized
 from .const import (
     CONF_APPS,
     CONF_INPUTS,
@@ -69,6 +69,8 @@ class FrameCoordinator(DataUpdateCoordinator[FrameState]):
         self.current_input: str | None = None
         self._input_commanded_at = 0.0
         self._art_failures = 0
+        self._needs_pairing = False
+        self._no_welcome = 0
 
     # ------------------------------------------------------------- settings
 
@@ -140,11 +142,20 @@ class FrameCoordinator(DataUpdateCoordinator[FrameState]):
             await self.api.close()
             return state
 
-        if state.art_supported:
+        # Every try without a valid pairing pops up a prompt on the TV, so stop
+        # asking until the user has paired again.
+        if state.art_supported and not self._needs_pairing:
             try:
                 state.art_mode = await self.api.get_art_mode()
-                self._art_failures = 0
+                self._art_failures = self._no_welcome = 0
+            except FrameTVUnauthorized:
+                self._ask_to_pair()
             except FrameTVError as err:
+                self._no_welcome = (
+                    self._no_welcome + 1 if isinstance(err, FrameTVNoWelcome) else 0
+                )
+                if self._no_welcome >= 2:
+                    self._ask_to_pair()
                 self._art_failures += 1
                 # keep the last known value through brief hiccups
                 if self.data and self._art_failures < 3:
@@ -164,6 +175,11 @@ class FrameCoordinator(DataUpdateCoordinator[FrameState]):
                 (name for name, vis in zip(apps, visible, strict=True) if vis), None
             )
         return state
+
+    def _ask_to_pair(self) -> None:
+        _LOGGER.warning("The TV no longer accepts this pairing")
+        self._needs_pairing = True
+        self.config_entry.async_start_reauth(self.hass)
 
     # -------------------------------------------------------------- commands
 

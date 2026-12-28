@@ -142,3 +142,27 @@ async def test_typing(hass, tv, entry):
     await asyncio.sleep(.1); assert tv.typed == ["café Paris ❄", "<end>"]
     await call(hass, "samsung_frame", "send_text", entity_id=R, text="x")
     await asyncio.sleep(.1); assert tv.typed[2:] == ["x"] and tv.sent == []
+
+
+async def test_unanswered_prompt_stops_after_two_tries(hass, tv, entry):
+    tv.forgot = tv.prompt_quietly = True; c = entry.runtime_data
+    real = c.api._art_request; c.api._art_request = lambda r: real(r, timeout=.3)
+    for _ in range(4): await c.async_refresh(); assert c.last_update_success
+    await hass.async_block_till_done()
+    assert tv.prompts == 2 and len(hass.config_entries.flow.async_progress_by_handler("samsung_frame")) == 1
+    await asyncio.sleep(1)
+
+
+async def test_forgotten_pairing_asks_once_then_pairs(hass, tv, entry):
+    tv.forgot = True; c = entry.runtime_data
+    for _ in range(3): await c.async_refresh()
+    await hass.async_block_till_done()
+    assert tv.prompts == 1
+    [flow] = hass.config_entries.flow.async_progress_by_handler("samsung_frame")
+    assert flow["step_id"] == "reauth_confirm"
+    tv.allow = True
+    with patch("custom_components.samsung_frame.async_setup", return_value=True):
+        r = await hass.config_entries.flow.async_configure(flow["flow_id"], {})
+        await hass.async_block_till_done(); await asyncio.sleep(1); await hass.async_block_till_done()
+    assert r["reason"] == "reauth_successful" and entry.data["token"] == "new"
+    assert hass.states.get(M).state == "on"

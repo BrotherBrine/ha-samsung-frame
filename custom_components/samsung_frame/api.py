@@ -56,6 +56,13 @@ class FrameTVUnauthorized(FrameTVError):
     """The pairing prompt on the TV was denied or timed out."""
 
 
+class FrameTVNoWelcome(FrameTVError):
+    """The TV took the connection but never welcomed us.
+
+    It does this while its Allow prompt is on screen, and briefly while waking.
+    """
+
+
 class FrameTV:
     """Async client for one Samsung Frame TV."""
 
@@ -143,9 +150,9 @@ class FrameTV:
         except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as err:
             raise FrameTVError(f"Cannot connect to {self.host}: {err}") from err
 
+        connected = False
         try:
             async with asyncio.timeout(timeout):
-                connected = False
                 while True:
                     msg = await ws.receive()
                     if msg.type != aiohttp.WSMsgType.TEXT:
@@ -165,6 +172,10 @@ class FrameTV:
                             return ws
                     elif event == EV_READY and connected:
                         return ws
+        except TimeoutError as err:
+            await ws.close()
+            error = FrameTVError if connected else FrameTVNoWelcome
+            raise error("The TV did not answer in time") from err
         except BaseException:
             await ws.close()
             raise

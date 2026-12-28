@@ -12,6 +12,10 @@
       "pair": {
         "title": "Pair with your {model}",
         "description": "Click **Submit**, then pick up the TV remote. Within 30 seconds the TV will ask to allow **Home Assistant** to connect. Choose **Allow**."
+      },
+      "reauth_confirm": {
+        "title": "Pair with your TV again",
+        "description": "The TV no longer recognizes Home Assistant. Turn the TV on and click **Submit**. Within 30 seconds, choose **Allow** on the TV with its remote."
       }
     },
     "error": {
@@ -20,7 +24,8 @@
       "pair_failed": "Pairing failed. Make sure the TV is on and try again."
     },
     "abort": {
-      "already_configured": "This TV is already set up."
+      "already_configured": "This TV is already set up.",
+      "reauth_successful": "Paired with the TV again."
     }
   },
   "options": {

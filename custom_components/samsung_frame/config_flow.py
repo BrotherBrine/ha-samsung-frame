@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 import voluptuous as vol
@@ -106,6 +107,33 @@ class FrameConfigFlow(ConfigFlow, domain=DOMAIN):
             },
             errors=errors,
         )
+
+    async def async_step_reauth(
+        self, entry_data: Mapping[str, Any]
+    ) -> ConfigFlowResult:
+        """The TV forgot us: show its prompt again."""
+        self._host = entry_data[CONF_HOST]
+        return await self.async_step_reauth_confirm()
+
+    async def async_step_reauth_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            api = FrameTV(
+                async_get_clientsession(self.hass, verify_ssl=False), self._host
+            )
+            try:
+                token = await api.pair(timeout=30)
+            except FrameTVUnauthorized:
+                errors["base"] = "denied"
+            except (FrameTVError, TimeoutError):
+                errors["base"] = "pair_failed"
+            else:
+                return self.async_update_reload_and_abort(
+                    self._get_reauth_entry(), data_updates={CONF_TOKEN: token}
+                )
+        return self.async_show_form(step_id="reauth_confirm", errors=errors)
 
     @staticmethod
     @callback
