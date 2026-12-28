@@ -25,7 +25,7 @@ def mock_bluetooth_adapters():
 class FakeTV:
     def __init__(self):
         self.power = "on"; self.art = "off"; self.sent = []; self.conns = 0
-        self.visible = None; self.rest_launched = []; self.launch_works = True; self.rest_ok = True; self.typed = []; self.prompt_quietly = self.forgot = self.allow = False; self.prompts = 0; self.ws = []
+        self.visible = None; self.rest_launched = []; self.launch_works = True; self.rest_ok = True; self.typed = []; self.prompt_quietly = self.forgot = self.allow = False; self.prompts = 0; self.says_ready = True; self.ws = []
 
     async def info(self, r):
         if self.power == "gone":
@@ -49,7 +49,7 @@ class FakeTV:
             if not self.allow and self.prompt_quietly: await asyncio.sleep(1); return ws
             if not self.allow: await ws.send_json({"event": "ms.channel.timeOut"}); return ws
         await ws.send_json({"event": "ms.channel.connect", "data": {"token": "new" if self.forgot else "tok"}})
-        if art: await ws.send_json({"event": "ms.channel.ready"})
+        if art and self.says_ready: await ws.send_json({"event": "ms.channel.ready"})
         async for m in ws:
             if m.type != WSMsgType.TEXT: continue
             d = json.loads(m.data); p = d["params"]

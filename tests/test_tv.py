@@ -166,3 +166,12 @@ async def test_forgotten_pairing_asks_once_then_pairs(hass, tv, entry):
         await hass.async_block_till_done(); await asyncio.sleep(1); await hass.async_block_till_done()
     assert r["reason"] == "reauth_successful" and entry.data["token"] == "new"
     assert hass.states.get(M).state == "on"
+
+
+async def test_art_mode_without_a_ready_message(hass, tv, entry):
+    tv.says_ready = False; tv.art = "on"; await entry.runtime_data.async_refresh()
+    st = hass.states.get(M); assert st.state == "off" and st.attributes["art_mode"] is True
+    await call(hass, "media_player", "turn_on", entity_id=M); assert tv.art == "off"
+    await call(hass, "media_player", "turn_off", entity_id=M); assert tv.art == "on" and tv.sent == []
+    await asyncio.sleep(5)  # let the follow-up poll finish before the fake TV goes away
+    assert hass.states.get(M).attributes["art_mode"] is True

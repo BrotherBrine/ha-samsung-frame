@@ -40,6 +40,8 @@ EV_UNAUTHORIZED = "ms.channel.unauthorized"
 EV_TIMEOUT = "ms.channel.timeOut"
 EV_D2D = "d2d_service_message"
 
+# How long to wait for the art channel's "ready", which some TVs never send
+READY_GRACE_SECONDS = 1.5
 # A socket idle this long may be half-open (TV slept), so reconnect before sending
 REMOTE_IDLE_SECONDS = 120
 # Never leave a key stuck down if the release never arrives
@@ -159,6 +161,7 @@ class FrameTV:
                         raise FrameTVError(f"Channel closed during handshake: {msg.type}")
                     data = json.loads(msg.data)
                     event = data.get("event")
+                    _LOGGER.debug("%s handshake: %s", channel, event)
                     if event in (EV_UNAUTHORIZED, EV_TIMEOUT):
                         raise FrameTVUnauthorized(event)
                     if event == EV_CONNECT:
@@ -319,8 +322,9 @@ class FrameTV:
 
     async def _art_request(self, request: dict[str, Any], timeout: float = 6) -> dict:
         async with self._art_lock:
-            ws = await self._open_channel(ART_CHANNEL, timeout, wait_ready=True)
+            ws = await self._open_channel(ART_CHANNEL, timeout, wait_ready=False)
             try:
+                await self._await_ready(ws)
                 req_id = str(uuid.uuid4())
                 payload = {**request, "id": req_id, "request_id": req_id}
                 await ws.send_str(
@@ -341,12 +345,15 @@ class FrameTV:
                         if msg.type != aiohttp.WSMsgType.TEXT:
                             raise FrameTVError("Art channel closed")
                         frame = json.loads(msg.data)
+                        _LOGGER.debug("art reply: %s", msg.data[:300])
                         if frame.get("event") != EV_D2D:
                             continue
-                        try:
-                            data = json.loads(frame.get("data") or "{}")
-                        except ValueError:
-                            continue
+                        data = frame.get("data") or {}
+                        if isinstance(data, str):
+                            try:
+                                data = json.loads(data)
+                            except ValueError:
+                                continue
                         if data.get("request_id", data.get("id")) != req_id:
                             continue
                         if data.get("event") == "error":
@@ -358,6 +365,22 @@ class FrameTV:
                 raise FrameTVError(f"Art request failed: {err}") from err
             finally:
                 await ws.close()
+
+    @staticmethod
+    async def _await_ready(ws: aiohttp.ClientWebSocketResponse) -> None:
+        """Give the art channel a moment to say it is ready, then go on anyway."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + READY_GRACE_SECONDS
+        while (left := deadline - loop.time()) > 0:
+            try:
+                # receive(timeout=) leaves the socket usable when it runs out
+                msg = await ws.receive(timeout=left)
+            except TimeoutError:
+                return
+            if msg.type != aiohttp.WSMsgType.TEXT:
+                raise FrameTVError("Art channel closed")
+            if json.loads(msg.data).get("event") == EV_READY:
+                return
 
     async def get_art_mode(self) -> bool:
         data = await self._art_request({"request": "get_artmode_status"})
